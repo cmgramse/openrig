@@ -3131,6 +3131,54 @@ profiles:
       }
     });
 
+    it("a --target-rig reimport reconciles the MCP selection of existing seats, and identity drift still conflicts", async () => {
+      const { db, rigRepo, inst, tmux } = setup({
+        [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
+        [`${RIG_ROOT}/agents/other/agent.yaml`]: agentYaml("other"),
+      });
+      try {
+        tmux.startServer = vi.fn(async () => {});
+        tmux.probeSession = vi.fn(async () => ({ state: "absent" as const }));
+        const registry = {
+          playwright: { command: "npx", args: ["@playwright/mcp@latest"] },
+          "chrome-devtools": { command: "npx", args: ["chrome-devtools-mcp@latest"] },
+        };
+        const member = (agentRef: string) => ({ id: "impl", agentRef, profile: "default", runtime: "claude-code" as const, cwd: ".",
+          mcpServers: ["playwright"] });
+        const spec = makeRigSpec({ mcpRegistry: registry, pods: [{ id: "dev", label: "Dev", members: [member("local:agents/impl")], edges: [] }] });
+        const stored = (nodeId: string) =>
+          (db.prepare("SELECT mcp_config FROM nodes WHERE id = ?").get(nodeId) as { mcp_config: string | null }).mcp_config;
+
+        const mat = await inst.materialize(RigSpecCodec.serialize(spec), RIG_ROOT);
+        expect(mat.ok, JSON.stringify(mat)).toBe(true);
+        if (!mat.ok) return;
+        const rigId = mat.result.rigId;
+        const nodeId = rigRepo.getRig(rigId)!.nodes[0]!.id;
+
+        // A pre-part-3 row: the derived selection was never written.
+        db.prepare("UPDATE nodes SET mcp_config = NULL, claude_mcp = NULL WHERE id = ?").run(nodeId);
+        expect(stored(nodeId)).toBeNull();
+
+        const re = await inst.materialize(RigSpecCodec.serialize(spec), RIG_ROOT, { targetRigId: rigId });
+        expect(re.ok, JSON.stringify(re)).toBe(true);
+        if (!re.ok) return;
+        expect(re.result.nodes).toEqual([{ logicalId: "dev.impl", status: "reconciled" }]);
+        expect(rigRepo.getRig(rigId)!.nodes).toHaveLength(1);
+        const parsed = JSON.parse(stored(nodeId)!);
+        expect(Object.keys(parsed.mcpServers).sort()).toEqual(["hindsight", "playwright"]);
+
+        // Structural identity drift still conflicts — a reconcile never retargets a live seat.
+        const drifted = makeRigSpec({ mcpRegistry: registry, pods: [{ id: "dev", label: "Dev", members: [member("local:agents/other")], edges: [] }] });
+        const clash = await inst.materialize(RigSpecCodec.serialize(drifted), RIG_ROOT, { targetRigId: rigId });
+        expect(clash.ok).toBe(false);
+        if (clash.ok) return;
+        expect(clash.code).toBe("materialize_conflict");
+        expect(clash.message).toMatch(/different agent_ref/);
+      } finally {
+        db.close();
+      }
+    });
+
     it("a stored value that can't be read is kept as stored by the first materialized launch and a persisted fresh launch", async () => {
       const { db, rigRepo, sessionRegistry, inst, tmux } = setup({
         [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
