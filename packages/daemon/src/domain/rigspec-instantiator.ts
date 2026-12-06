@@ -1237,10 +1237,13 @@ export class PodRigInstantiator {
     // the new member runs the SAME validate + preflight the materialize front
     // does — without a whole-rig spec or a YAML round-trip. The member fragment
     // is embedded raw (spec snake_case shape, as expand's structured path emits);
-    // validate/normalize is the type gate.
+    // validate/normalize is the type gate. Part-3: `mcp_registry` from the rig's
+    // stored launch recipes travels along so declared `mcp_servers` names resolve.
+    const recipeRegistry = rig.nodes.map(n => this.deps.rigRepo.getNodeLaunchRecipe(n.id)?.rigSpec.mcpRegistry).find(Boolean);
     const rawSpec: Record<string, unknown> = {
       version: "0.2",
       name: rig.rig.name,
+      ...(recipeRegistry ? { mcp_registry: recipeRegistry } : {}),
       pods: [{ id: podNamespace, label: pod.label, members: [memberFragment], edges: [] }],
       edges: [],
     };
@@ -1453,9 +1456,12 @@ export class PodRigInstantiator {
     const initialRefusal = eligible();
     if (initialRefusal) return refuse(initialRefusal);
 
-    const retainedFields = new Set(["id", "label", "agent_ref", "profile", "runtime", "model", "effort", "advisor", "cwd", "role", "codex_config_profile", "permission_policy", "claude_permissions", "claude_auto_mode", "claude_token", "claude_mcp", "codex_permissions", "launch_wrapper", "process_limits", "statusline_throttle", "restore_policy", "cold_start", "keep_alive"]);
+    const retainedFields = new Set(["id", "label", "agent_ref", "profile", "runtime", "model", "effort", "advisor", "cwd", "role", "codex_config_profile", "permission_policy", "claude_permissions", "claude_auto_mode", "claude_token", "claude_mcp", "mcp_servers", "codex_permissions", "launch_wrapper", "process_limits", "statusline_throttle", "restore_policy", "cold_start", "keep_alive"]);
     if (Object.keys(memberFragment).some(key => !retainedFields.has(key))) return refuse("Retry accepts only retained member fields; topology and startup overrides require a separate change.");
-    const rawSpec = { version: "0.2", name: rig.rig.name, pods: [{ id: podRow.namespace, label: podRow.label, members: [memberFragment], edges: [] }], edges: [] };
+    // Part-3: `mcp_servers` names resolve against `mcp_registry`, so the registry of the seat's
+    // stored launch recipe (the last validated pod-aware source) travels with the fragment.
+    const recipeRegistry = this.deps.rigRepo.getNodeLaunchRecipe(node.id)?.rigSpec.mcpRegistry;
+    const rawSpec = { version: "0.2", name: rig.rig.name, ...(recipeRegistry ? { mcp_registry: recipeRegistry } : {}), pods: [{ id: podRow.namespace, label: podRow.label, members: [memberFragment], edges: [] }], edges: [] };
     const validation = PodRigSpecSchema.validate(rawSpec);
     if (!validation.valid) return refuse(validation.errors.join("; "));
     const rigSpec = PodRigSpecSchema.normalize(rawSpec);
@@ -1467,12 +1473,19 @@ export class PodRigInstantiator {
       return refuse("First-start retry does not accept unretained member startup, continuity or session-source overrides.");
     }
     const same = (a: unknown, b: unknown) => (a ?? null) === (b ?? null);
+    // Part-3: the retry relaunch rewrites nodes.mcp_config from the member's declarative
+    // selection (the post-launch authored-selection write), so an mcp_servers edit — or
+    // dropping one — must refuse exactly like a claude_mcp edit. The payload string is
+    // deterministic for equal inputs (registry resolution is fixed at the stored recipe).
+    const mcpComparable = member.runtime === "claude-code" || member.runtime === "pi";
+    const expectedMcp = mcpComparable ? memberMcpConfigPayload(member.mcpServers, member.claudeMcp, rigSpec.mcpRegistry) : undefined;
     // #3253: a stored limit that can't be read is not compared, and the retry never writes over it (not even with `{}`):
     // it stays as stored, and the launch reports it `process_limits_invalid`.
     const limitsReadable = !node.processLimitsError;
     if (`${pod.id}.${member.id}` !== node.logicalId || !same(member.agentRef, node.agentRef) || !same(member.profile, node.profile)
       || !same(member.runtime, node.runtime) || !same(member.role, node.role) || !same(member.label, node.label) || !same(member.codexConfigProfile, node.codexConfigProfile)
-      || !same(member.permissionPolicy, node.permissionPolicy) || !same(member.claudeMcp, node.claudeMcp) || !sameLaunchWrapper(member.launchWrapper, node.launchWrapper)
+      || !same(member.permissionPolicy, node.permissionPolicy) || !same(member.claudeMcp, node.claudeMcp)
+      || (mcpComparable && !same(expectedMcp, node.mcpConfig ?? null)) || !sameLaunchWrapper(member.launchWrapper, node.launchWrapper)
       || (limitsReadable && !sameProcessLimits(member.processLimits, node.processLimits))) return refuse("Member source disagrees with the retained seat identity or policy.");
     const resolved = resolveAgentRef(member.agentRef, rigRoot, this.deps.fsOps);
     if (!resolved.ok) return refuse(resolved.code === "validation_failed" ? resolved.errors.join("; ") : resolved.error);
@@ -1848,6 +1861,10 @@ export class PodRigInstantiator {
             claudeAutoMode: member.claudeAutoMode,
             claudeTokenRef: member.claudeTokenRef,
             claudeMcp: member.claudeMcp,
+            // Part-3: same declarative MCP payload write as createMemberNode.
+            mcpConfig: member.runtime === "claude-code" || member.runtime === "pi"
+              ? memberMcpConfigPayload(member.mcpServers, member.claudeMcp, rigSpec.mcpRegistry)
+              : undefined,
             codexPermissions: member.codexPermissions,
             launchWrapper: member.launchWrapper,
             processLimits: effectiveProcessLimits(member.processLimits),
@@ -2283,6 +2300,11 @@ export class PodRigInstantiator {
       claudeAutoMode: input.member.claudeAutoMode,
       claudeTokenRef: input.member.claudeTokenRef,
       claudeMcp: input.member.claudeMcp,
+      // Part-3: the import node-write persists the declarative MCP selection resolved against
+      // mcp_registry, so a re-import edits nodes.mcp_config instead of only the post-launch write.
+      mcpConfig: input.member.runtime === "claude-code" || input.member.runtime === "pi"
+        ? memberMcpConfigPayload(input.member.mcpServers, input.member.claudeMcp, input.rigSpec.mcpRegistry)
+        : undefined,
       codexPermissions: input.member.codexPermissions,
       launchWrapper: input.member.launchWrapper,
       processLimits: effectiveProcessLimits(input.member.processLimits),

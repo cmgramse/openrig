@@ -346,6 +346,10 @@ interface NodeOptions {
   /** A Claude seat's own subscription token file, by reference (spec `claude_token`). */
   claudeTokenRef?: ClaudeSeatTokenRef;
   claudeMcp?: ClaudeMcp;
+  /** Part-3: the member's declarative MCP selection (spec `mcp_servers`) resolved against
+   *  `mcp_registry` into the .mcp.json payload a Claude or pi seat reads at launch.
+   *  null = explicit no servers (claude_mcp none), undefined = inherit (not written). */
+  mcpConfig?: string | null;
   launchWrapper?: readonly string[] | null;
   /** The seat's own process limits (spec `process_limits`); null/absent = none. */
   processLimits?: ProcessLimits | null;
@@ -877,6 +881,7 @@ export class RigRepository {
     }
     if (opts?.advisor) this.setNodeAdvisor(id, opts.advisor);
     if (opts?.claudeMcp !== undefined) this.setNodeClaudeMcp(id, opts.claudeMcp);
+    if (opts?.mcpConfig !== undefined) this.setNodeMcpConfig(id, opts.mcpConfig);
     if (opts?.launchWrapper !== undefined && opts.launchWrapper !== null && opts.launchWrapper.length > 0) {
       this.setNodeLaunchWrapper(id, opts.launchWrapper);
     }
@@ -1413,6 +1418,7 @@ export class RigRepository {
       effort: row.effort ?? null,
       advisor: row.advisor ?? null,
       claudeMcp: row.claude_mcp ?? null,
+      mcpConfig: row.mcp_config ?? null,
       ...(launchWrapper ? { launchWrapper } : {}),
       ...(processLimits ? { processLimits } : {}),
       ...(processLimitsError ? { processLimitsError } : {}),
@@ -1515,6 +1521,7 @@ interface NodeRow {
   effort?: string | null;
   advisor?: string | null;
   claude_mcp?: ClaudeMcp | null;
+  mcp_config?: string | null;
   launch_wrapper?: string | null;
   process_limits?: string | null;
   keep_alive?: number;
