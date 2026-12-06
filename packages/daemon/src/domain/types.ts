@@ -28,6 +28,16 @@ export interface ContinuityState {
   updatedAt: string;
 }
 
+/** A named MCP server launch spec (an .mcp.json-style server entry): stdio (`command`+`args`)
+ *  or http (`url`+`headers`). Referenced by per-member `mcp_servers` names. */
+export interface McpServerSpec {
+  command?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  url?: string;
+  headers?: Record<string, string>;
+}
+
 export interface Node {
   inputRoute?: "typed" | "native";
   id: string;
@@ -64,6 +74,9 @@ export interface Node {
   permissionPolicy?: string | null;
   /** The member's own declared launch environment (not merged with the rig's), or null. */
   env?: Record<string, string> | null;
+  /** Per-seat MCP server names this seat receives (spec `mcp_servers`): [a,b]=exactly these,
+   *  []=none, omitted=inherit global. Names resolve against the rig-level `mcp_registry`. */
+  mcpServers?: string[] | null;
   cwd: string | null;
   surfaceHint: string | null;
   workspace: string | null;
@@ -1496,6 +1509,9 @@ export interface RigSpecPodMember {
   profile: string;
   runtime: string;
   codexConfigProfile?: string;
+  /** Per-seat MCP server names this seat receives (spec `mcp_servers`): [a,b]=exactly these,
+   *  []=none, omitted=inherit global. Names resolve against the rig-level `mcp_registry`. */
+  mcpServers?: string[];
   model?: string;
   effort?: string;
   advisor?: string;
@@ -1646,6 +1662,10 @@ export interface RigSpec {
   managedBlocks?: { "claude-code"?: import("./managed-blocks.js").ClaudeManagedBlockFile };
   /** Override the daemon's default onboarding pack setting for this rig. */
   defaultOnboardingPack?: boolean;
+  /** Named MCP server launch specs (design 2026-12-02): name -> .mcp.json-style server entry.
+   *  Per-member `mcp_servers` names resolve against this registry. Absent = no per-seat MCP
+   *  declaration; seats without `mcp_servers` keep provider-default (global) MCP. */
+  mcpRegistry?: Record<string, McpServerSpec>;
   docs?: RigSpecDoc[];
   startup?: StartupBlock;
   services?: RigServicesSpec;

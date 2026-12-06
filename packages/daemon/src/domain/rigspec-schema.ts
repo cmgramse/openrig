@@ -68,14 +68,14 @@ const VALID_WORKSPACE_KINDS = new Set<string>(WORKSPACE_KINDS as readonly string
 
 const RIG_KEYS = new Set([
   "version", "name", "summary", "culture_file", "permission_policy", "managed_blocks", "docs",
-  "startup", "services", "workspace", "pods", "edges", "non_interruptive", "seat_slice", "env", "default_onboarding_pack",
+  "startup", "services", "workspace", "pods", "edges", "non_interruptive", "seat_slice", "env", "default_onboarding_pack", "mcp_registry",
 ]);
 const POD_KEYS = new Set(["id", "label", "summary", "continuity_policy", "startup", "members", "edges", "cold_start"]);
 const MEMBER_KEYS = new Set([
   "id", "label", "agent_ref", "profile", "runtime", "codex_config_profile",
   "model", "effort", "advisor", "role", "permission_policy", "claude_permissions", "claude_auto_mode", "claude_token", "claude_mcp", "codex_permissions", "launch_wrapper", "process_limits", "statusline_throttle", "pool", "cwd", "restore_policy", "keep_alive",
   "compaction_strategy", "mechanic", "startup", "session_source", "starter_ref", "env", "cold_start",
-  "agent_file", "append_system_prompt_file", "plugin_dirs", "plugin_channels",
+  "agent_file", "append_system_prompt_file", "plugin_dirs", "plugin_channels", "mcp_servers",
 ]);
 const EDGE_KEYS = new Set(["kind", "from", "to"]);
 
@@ -114,6 +114,60 @@ function rejectUnknownTopologyKeys(
 
 function isMapping(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+/** Design 2026-12-02: `mcp_registry` maps a server NAME to an .mcp.json-style launch spec
+ *  (stdio `command`+`args` or http `url`). Per-member `mcp_servers` names resolve here. */
+function validateMcpRegistry(raw: unknown): { errors: string[]; names: Set<string> } {
+  const errors: string[] = [];
+  const names = new Set<string>();
+  if (!isMapping(raw)) {
+    return { errors: ["mcp_registry: must be a mapping of name -> { command, args } or { url }"] , names };
+  }
+  for (const [name, spec] of Object.entries(raw)) {
+    if (!name.trim()) {
+      errors.push("mcp_registry: server name must be a non-empty string");
+      continue;
+    }
+    names.add(name);
+    if (!isMapping(spec)) {
+      errors.push(`mcp_registry.${name}: must be a mapping with command+args (stdio) or url (http)`);
+      continue;
+    }
+    const hasCommand = typeof spec["command"] === "string" && spec["command"].trim().length > 0;
+    const hasUrl = typeof spec["url"] === "string" && spec["url"].trim().length > 0;
+    if (!hasCommand && !hasUrl) {
+      errors.push(`mcp_registry.${name}: must set either a non-empty command (stdio) or url (http)`);
+    }
+    if (hasCommand && spec["args"] !== undefined && !Array.isArray(spec["args"])) {
+      errors.push(`mcp_registry.${name}.args: must be an array of strings`);
+    }
+  }
+  return { errors, names };
+}
+
+/** Validate a member's `mcp_servers` list against the registry names. */
+function validateMcpServers(raw: unknown, registryNames: Set<string>, hasRegistry: boolean, podPrefix: string): string[] {
+  const errors: string[] = [];
+  const prefix = `${podPrefix}.mcp_servers`;
+  if (!Array.isArray(raw)) {
+    return [`${prefix}: must be an array of registry names`];
+  }
+  for (let i = 0; i < raw.length; i++) {
+    const name = raw[i];
+    if (typeof name !== "string" || !name.trim()) {
+      errors.push(`${prefix}[${i}]: must be a non-empty string`);
+      continue;
+    }
+    if (!hasRegistry) {
+      errors.push(`${prefix}: names cannot resolve without a top-level mcp_registry to look them up in`);
+      break;
+    }
+    if (!registryNames.has(name)) {
+      errors.push(`${prefix}: "${name}" is not declared in mcp_registry`);
+    }
+  }
+  return errors;
 }
 
 /**
@@ -221,6 +275,11 @@ export class RigSpecSchema {
       errors.push(...validateManagedBlocks(obj["managed_blocks"]));
     }
 
+    // Design 2026-12-02: named MCP server registry. Members' `mcp_servers` resolve against it.
+    const hasRegistry = obj["mcp_registry"] !== undefined;
+    const mcpRegistry = hasRegistry ? validateMcpRegistry(obj["mcp_registry"]) : { errors: [], names: new Set<string>() };
+    errors.push(...mcpRegistry.errors);
+
     // pods: required array
     if (!obj["pods"] || !Array.isArray(obj["pods"])) {
       errors.push("pods: required non-empty array");
@@ -248,6 +307,9 @@ export class RigSpecSchema {
             if (typeof m["id"] === "string") allQualifiedIds.add(`${podId}.${m["id"]}`);
             const pinAdvisory = aliasModelPinAdvisory(m["model"], `pods.${podId}.members.${m["id"] ?? "?"}`);
             if (pinAdvisory) advisories.push(pinAdvisory);
+            if (m["mcp_servers"] !== undefined) {
+              errors.push(...validateMcpServers(m["mcp_servers"], mcpRegistry.names, hasRegistry, `pods.${podId}.members.${m["id"] ?? "?"}`));
+            }
           }
         }
       }
@@ -298,6 +360,7 @@ export class RigSpecSchema {
       env: normalizeSeatEnv(raw["env"]),
       managedBlocks: raw["managed_blocks"] as RigSpec["managedBlocks"],
       ...(typeof defaultOnboardingPack === "boolean" ? { defaultOnboardingPack } : {}),
+      ...(raw["mcp_registry"] !== undefined ? { mcpRegistry: raw["mcp_registry"] as RigSpec["mcpRegistry"] } : {}),
       docs,
       startup: raw["startup"] ? normalizeStartupBlock(raw["startup"]) : undefined,
       services: raw["services"] ? normalizeServicesBlock(raw["services"], raw["name"] as string) : undefined,
@@ -1417,6 +1480,7 @@ function normalizePod(raw: Record<string, unknown>): RigSpecPod {
     ...(m["statusline_throttle"] === undefined ? {} : { statuslineThrottle: validateSpecStatuslineThrottle(m["statusline_throttle"]) }),
     ...normalizePool(m["pool"]),
     env: normalizeSeatEnv(m["env"]),
+    ...(Array.isArray(m["mcp_servers"]) ? { mcpServers: m["mcp_servers"] as string[] } : {}),
     cwd: m["cwd"] as string,
     restorePolicy: m["restore_policy"] as string | undefined,
     ...(typeof m["keep_alive"] === "boolean" ? { keepAlive: m["keep_alive"] } : {}),
