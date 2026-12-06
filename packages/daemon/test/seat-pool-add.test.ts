@@ -9,6 +9,7 @@ import { createDb } from "../src/db/connection.js";
 import { migrate } from "../src/db/migrate.js";
 import { ALL_MIGRATIONS } from "../src/db/all-migrations.js";
 import { RigRepository } from "../src/domain/rig-repository.js";
+import { EMPTY_CLAUDE_MCP_CONFIG, mcpConfigPayload } from "../src/domain/claude-mcp.js";
 import { PodRepository } from "../src/domain/pod-repository.js";
 import { SessionRegistry } from "../src/domain/session-registry.js";
 import { EventBus } from "../src/domain/event-bus.js";
@@ -257,7 +258,9 @@ describe("seat-pool add: a new agent from the model member (#3395 Piece 1)", () 
     const agentLaunch = w.launchOf(`dev-impl-s1@${RIG}`)!;
     expect(agentLaunch.binding).toBeDefined();
     expect(flagsOf(agentLaunch.binding)).toEqual(flagsOf(modelLaunch.binding));
-    expect(agentLaunch.binding!.claudeMcp).toBe("none");
+    // the binding threads a saved `none` as its resolved empty payload (claude-mcp.ts: the threading
+    // carries either the shorthand or the resolved JSON); both build the identical launch argv
+    expect(mcpConfigPayload(agentLaunch.binding!.claudeMcp)).toBe(EMPTY_CLAUDE_MCP_CONFIG);
     expect(agentLaunch.binding!.launchWrapper).toEqual(member.launch_wrapper);
     expect(agentLaunch.env).toMatchObject({ POOL_FLAVOR: "mint" });
     expect(agentLaunch.env["POOL_FLAVOR"]).toBe(modelLaunch.env["POOL_FLAVOR"]);
