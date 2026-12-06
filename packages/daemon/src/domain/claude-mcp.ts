@@ -17,10 +17,14 @@ export function validateClaudeMcp(value: unknown, label = "claude_mcp"): ClaudeM
 /** Build the strict launch args for a seat's resolved MCP payload. `undefined`/null = inherit the
  *  global set (no flags). `"none"` is the legacy per-seat opt-out shorthand for the empty payload.
  *  Any other value is the resolved `--mcp-config` JSON (the exact `{"mcpServers":{…}}` map). */
+export function mcpConfigPayload(value: string | null | undefined): string | undefined {
+  if (value == null) return undefined;
+  return value === "none" ? EMPTY_CLAUDE_MCP_CONFIG : value;
+}
+
 export function claudeMcpArgs(value: string | null | undefined): string[] {
-  if (value == null) return [];
-  const payload = value === "none" ? EMPTY_CLAUDE_MCP_CONFIG : value;
-  return ["--strict-mcp-config", "--mcp-config", payload];
+  const payload = mcpConfigPayload(value);
+  return payload == null ? [] : ["--strict-mcp-config", "--mcp-config", payload];
 }
 
 /** Read the seat's resolved MCP payload on every launch, including saved-context restore and

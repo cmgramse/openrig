@@ -30,7 +30,6 @@ import Database from "better-sqlite3";
 import { migrate } from "../src/db/migrate.js";
 import { ALL_MIGRATIONS } from "../src/db/all-migrations.js";
 import { parseWatchdogSpec } from "../src/domain/watchdog-policy-engine.js";
-import { WatchdogJobsRepository } from "../src/domain/watchdog-jobs-repository.js";
 import { armSeatPoolOnLaunch, reconcileSeatPoolsAtStartup, type SeatPoolArming } from "../src/domain/seat-pool-registration.js";
 import { RigSpecCodec } from "../src/domain/rigspec-codec.js";
 import { RigSpecSchema } from "../src/domain/rigspec-schema.js";
@@ -41,6 +40,9 @@ import type { TmuxAdapter } from "../src/adapters/tmux.js";
 import type { RigSpec } from "../src/domain/types.js";
 import { seatSkillPaths } from "../src/domain/seat-skill-storage.js";
 import { seatLaunchAdditions } from "../src/domain/seat-launch-additions.js";
+import { readSeatClaudeMcp, EMPTY_CLAUDE_MCP_CONFIG } from "../src/domain/claude-mcp.js";
+import { HINDSIGHT_INFRA_BASE_NAME } from "../src/domain/mcp-bridge.js";
+import { buildPiRunnerCommand, buildPiChildArgs } from "../src/adapters/pi-runner-protocol.js";
 
 function mockTmux(): TmuxAdapter {
   return {
@@ -2088,7 +2090,7 @@ edges: []
     const files = {
       [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
     };
-    const { db, tmux, rigRepo, inst } = setup(files);
+    const { db, tmux, inst } = setup(files);
     const spec = makeRigSpec({
       pods: [
         {
@@ -2162,7 +2164,7 @@ edges: []
     const files = {
       [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
     };
-    const { db, rigRepo, inst } = setup(files);
+    const { db, inst } = setup(files);
     const spec = makeRigSpec({
       pods: [{
         id: "infra", label: "Infra",
@@ -4066,5 +4068,75 @@ profiles:
         db.close();
       }
     });
+  });
+
+  describe("pi declarative MCP selection (mcp-resolve seam) and update-members", () => {
+    const registry = {
+      ga4: { command: "node", args: ["ga4.js"] },
+      mail: { command: "python3", args: ["mail.py"] },
+    };
+    type MemberInput = {
+      id: string; agentRef: string; profile: string; runtime: string; cwd: string;
+      mcpServers?: string[]; claudeMcp?: "none";
+    };
+
+    async function instantiatePiMember(member: Partial<MemberInput> & { id: string }) {
+      const files = { [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl") };
+      const f = setup(files, { pi: mockAdapter("pi") });
+      const spec = makeRigSpec({
+        mcpRegistry: registry,
+        pods: [{ id: "dev", label: "Dev", edges: [], members: [{
+          agentRef: "local:agents/impl", profile: "default", runtime: "pi", cwd: ".", ...member,
+        }] }],
+      });
+      const start = await f.inst.instantiate(RigSpecCodec.serialize(spec), RIG_ROOT);
+      if (!start.ok) throw new Error(JSON.stringify(start));
+      const node = f.rigRepo.getRig(start.result.rigId)!.nodes.find((n) => n.logicalId === "dev.impl")!;
+      return { ...f, node, rigId: start.result.rigId };
+    }
+
+    it("a pi member's declarative mcp_servers resolve to nodes.mcp_config and reach the pi argv", async () => {
+      const f = await instantiatePiMember({ id: "impl", mcpServers: ["ga4"] });
+      const payload = readSeatClaudeMcp(f.db, f.node.id);
+      expect(payload).toBeDefined();
+      const servers = (JSON.parse(payload!) as { mcpServers: Record<string, unknown> }).mcpServers;
+      expect(servers.ga4).toEqual({ command: "node", args: ["ga4.js"] });
+      expect(Object.keys(servers)).toContain(HINDSIGHT_INFRA_BASE_NAME);
+      const cmd = buildPiRunnerCommand({ runnerEntryPath: "/runner.js", sessionName: "s", stateRoot: "/state", cwd: "/w", launchId: "a", trust: "no-approve", mcpConfig: payload! });
+      expect(cmd).toContain(`--mcp-config '${payload}'`);
+      const child = buildPiChildArgs({ sessionsDir: "/state/sessions", sessionName: "s", trust: "no-approve", mcpConfig: payload! });
+      expect(child.slice(child.indexOf("--strict-mcp-config"))).toEqual(["--strict-mcp-config", "--mcp-config", payload]);
+    });
+
+    it("a pi member without a declarative selection keeps inherit (mcp_config NULL, no argv flags)", async () => {
+      const f = await instantiatePiMember({ id: "impl" });
+      expect(readSeatClaudeMcp(f.db, f.node.id)).toBeUndefined();
+      const row = f.db.prepare("SELECT mcp_config FROM nodes WHERE id = ?").get(f.node.id) as { mcp_config: string | null };
+      expect(row.mcp_config).toBeNull();
+    });
+
+    it("a pi member declaring no servers keeps only the pinned infra base", async () => {
+      const f = await instantiatePiMember({ id: "impl", mcpServers: [] });
+      const payload = readSeatClaudeMcp(f.db, f.node.id)!;
+      expect(Object.keys((JSON.parse(payload) as { mcpServers: Record<string, unknown> }).mcpServers)).toEqual([HINDSIGHT_INFRA_BASE_NAME]);
+    });
+
+    it("a claude-code member still records claude_mcp and mcp_config (unchanged behavior)", async () => {
+      const files = { [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl") };
+      const f = setup(files, { pi: mockAdapter("pi") });
+      const spec = makeRigSpec({
+        mcpRegistry: registry,
+        pods: [{ id: "dev", label: "Dev", edges: [], members: [{
+          id: "impl", agentRef: "local:agents/impl", profile: "default", runtime: "claude-code", cwd: ".",
+          claudeMcp: "none", mcpServers: ["ga4"],
+        }] }],
+      });
+      const start = await f.inst.instantiate(RigSpecCodec.serialize(spec), RIG_ROOT);
+      if (!start.ok) throw new Error(JSON.stringify(start));
+      const node = f.rigRepo.getRig(start.result.rigId)!.nodes.find((n) => n.logicalId === "dev.impl")!;
+      expect(readSeatClaudeMcp(f.db, node.id)).toBe(EMPTY_CLAUDE_MCP_CONFIG);
+      expect(node.claudeMcp).toBe("none");
+    });
+
   });
 });

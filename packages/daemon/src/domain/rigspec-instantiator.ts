@@ -3175,7 +3175,7 @@ export class PodRigInstantiator {
 
     // Apply the authored selection only after accepting the launch and resolving its startup sources.
     // An already-bound seat, failed tmux launch or unresolved source must keep the previous choice.
-    if (input.member.runtime === "claude-code") {
+    if (input.member.runtime === "claude-code" || input.member.runtime === "pi") {
       this.deps.rigRepo.setNodeClaudeMcp(input.nodeId, input.member.claudeMcp ?? null);
       this.deps.rigRepo.setNodeMcpConfig(input.nodeId, memberMcpConfigPayload(input.member.mcpServers, input.member.claudeMcp, input.rigSpec.mcpRegistry));
     }

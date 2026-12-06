@@ -18,6 +18,7 @@
 
 import nodePath from "node:path";
 import { shellQuote } from "./shell-quote.js";
+import { claudeMcpArgs, mcpConfigPayload } from "../domain/claude-mcp.js";
 /** Run-local managed channel input, shared wire only; native execution remains in each runner. */
 export interface PiManagedRequest {
   version: 1; runId: string; requestId: string; sequence: number; kind: "input" | "wake" | "cancel";
@@ -313,6 +314,9 @@ export interface PiRunnerLaunchOpts {
   launchWrapper?: readonly string[];
   /** The daemon's PATH, which its `<runtime> --version` probe used. The runner looks the runtime up there first. */
   launchPath?: string;
+  /** Pi only: the seat's resolved MCP payload (`{"mcpServers":{…}}`), or the `none` shorthand for
+   *  the empty strict payload. `undefined` keeps Pi's provider-default MCP loading (no flags). */
+  mcpConfig?: string;
 }
 
 /** The shape `rig seat set-effort` accepts for an effort level. */
@@ -353,6 +357,10 @@ export function buildPiRunnerCommand(opts: PiRunnerLaunchOpts): string {
   if (thinking) {
     parts.push("--thinking", shellQuote(thinking));
   }
+  if (opts.mcpConfig != null && opts.runtime !== "omp") {
+    const payload = mcpConfigPayload(opts.mcpConfig);
+    if (payload != null) parts.push("--mcp-config", shellQuote(payload));
+  }
   if (opts.sessionFile) {
     parts.push("--session", shellQuote(opts.sessionFile));
   }
@@ -385,6 +393,9 @@ export function buildPiChildArgs(opts: {
   sessionFile?: string;
   forkRef?: string;
   runtime?: RunnerRuntime | string;
+  /** Pi only: the seat's resolved MCP payload (or the `none` shorthand), forwarded to the `pi` child
+   *  as `--strict-mcp-config --mcp-config <resolved>` exactly like the claude-code path. */
+  mcpConfig?: string;
 }): string[] {
   const args = [
     "--mode", "rpc",
@@ -408,6 +419,9 @@ export function buildPiChildArgs(opts: {
     // Whole-session fork with parentSession linkage — CLI --fork, NOT RPC
     // fork (which is by-entryId on the active session; a different operation).
     args.push("--fork", opts.forkRef);
+  }
+  if (opts.runtime !== "omp") {
+    args.push(...claudeMcpArgs(opts.mcpConfig));
   }
   return args;
 }
