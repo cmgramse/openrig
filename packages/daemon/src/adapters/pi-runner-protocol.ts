@@ -129,6 +129,9 @@ export function parsePiRunnerState(raw: string): PiRunnerState | null {
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
     const state = parsed as Record<string, unknown>;
     if (typeof state.ready !== "boolean" || typeof state.updatedAt !== "string") return null;
+    // SAFETY: the guards above prove `parsed` is a non-null non-array object whose
+    // `ready` is a boolean and `updatedAt` is a string — the complete PiRunnerState
+    // shape; anything else returned null already. The cast adds no new field.
     return parsed as unknown as PiRunnerState;
   } catch {
     return null;
