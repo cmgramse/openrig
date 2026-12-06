@@ -1020,6 +1020,15 @@ export class RigRepository {
     return this.db.prepare("UPDATE nodes SET claude_mcp = ? WHERE id = ?").run(value, nodeId).changes > 0;
   }
 
+  /** Persist the resolved per-seat MCP payload (the `--mcp-config` JSON); null clears to inherit the global set. */
+  setNodeMcpConfig(nodeId: string, payload: string | null): boolean {
+    if (!this.hasNodeColumn("mcp_config")) {
+      if (payload !== null) throw new Error("Cannot persist mcp_config: database migration is required");
+      return false;
+    }
+    return this.db.prepare("UPDATE nodes SET mcp_config = ? WHERE id = ?").run(payload, nodeId).changes > 0;
+  }
+
   /** Persist or clear (null or []) a seat's launch_wrapper argv prefix. */
   setNodeLaunchWrapper(nodeId: string, value: readonly string[] | null): boolean {
     const validated = value === null ? null : validateLaunchWrapper(value);

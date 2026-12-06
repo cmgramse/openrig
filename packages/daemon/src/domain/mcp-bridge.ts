@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import type { McpServerSpec } from "./types.js";
+import { EMPTY_CLAUDE_MCP_CONFIG, type ClaudeMcp } from "./claude-mcp.js";
 
 /**
  * Always-on infra base injected into every seat's strict MCP config.
@@ -71,4 +72,22 @@ export function resolvedMcpConfigJson(resolved: ResolvedMcp): string {
 export function resolvedMcpArgs(resolved: ResolvedMcp): string[] {
   if (resolved.kind === "inherit") return [];
   return ["--strict-mcp-config", "--mcp-config", resolvedMcpConfigJson(resolved)];
+}
+
+/**
+ * The resolved `mcp_config` payload to persist for a member, or null to inherit the global set.
+ *
+ * `claude_mcp: "none"` is the hard per-seat opt-out (empty payload — suppresses even the infra
+ * base). Otherwise a declared `mcp_servers` list resolves to its exact payload (names + the pinned
+ * infra base); an omitted list inherits (null). Resolved once at instantiate where the rig's
+ * `mcp_registry` is in scope, then read at launch — so the registry need not be persisted.
+ */
+export function memberMcpConfigPayload(
+  mcpServers: readonly string[] | null | undefined,
+  claudeMcp: ClaudeMcp | null | undefined,
+  registry: Record<string, McpServerSpec> | undefined,
+): string | null {
+  if (claudeMcp === "none") return EMPTY_CLAUDE_MCP_CONFIG;
+  const resolved = resolveSeatMcp(mcpServers, registry);
+  return resolved.kind === "inherit" ? null : resolvedMcpConfigJson(resolved);
 }
