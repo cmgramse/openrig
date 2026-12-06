@@ -6,8 +6,10 @@ import {
   resolveSeatMcp,
   resolvedMcpArgs,
   resolvedMcpConfigJson,
+  memberMcpConfigPayload,
   type McpServerSpec,
 } from "../src/domain/mcp-bridge.js";
+import { EMPTY_CLAUDE_MCP_CONFIG } from "../src/domain/claude-mcp.js";
 
 const registry: Record<string, McpServerSpec> = {
   playwright: { command: "npx", args: ["@playwright/mcp@latest"] },
@@ -83,5 +85,34 @@ describe("resolvedMcpArgs / resolvedMcpConfigJson", () => {
       `${homedir()}/.hindsight/direct-client/mcp-launch-guard.mjs`,
     );
     expect(HINDSIGHT_INFRA_BASE[HINDSIGHT_INFRA_BASE_NAME].env).toEqual({ HINDSIGHT_MCP_HARNESS: "claude-code" });
+  });
+});
+
+describe("memberMcpConfigPayload", () => {
+  it("claude_mcp:none is the hard opt-out — an empty payload even if mcp_servers are named", () => {
+    expect(memberMcpConfigPayload(["ga4"], "none", registry)).toBe(EMPTY_CLAUDE_MCP_CONFIG);
+  });
+
+  it("omitted mcp_servers = inherit = null payload (launch keeps provider-default loading)", () => {
+    expect(memberMcpConfigPayload(undefined, undefined, registry)).toBeNull();
+    expect(memberMcpConfigPayload(null, undefined, registry)).toBeNull();
+  });
+
+  it("[] = no seat tooling, pinned base only, as a persisted payload", () => {
+    const payload = memberMcpConfigPayload([], undefined, registry);
+    expect(payload).not.toBeNull();
+    const parsed = JSON.parse(payload as string);
+    expect(Object.keys(parsed.mcpServers)).toEqual([HINDSIGHT_INFRA_BASE_NAME]);
+  });
+
+  it("[a,b] = those names + the base, as the exact --mcp-config payload", () => {
+    const payload = memberMcpConfigPayload(["ga4", "playwright"], undefined, registry);
+    const parsed = JSON.parse(payload as string);
+    expect(Object.keys(parsed.mcpServers).sort()).toEqual(["ga4", HINDSIGHT_INFRA_BASE_NAME, "playwright"].sort());
+    expect(parsed.mcpServers.ga4).toEqual(registry.ga4);
+  });
+
+  it("an undeclared name is refused (same guard as resolveSeatMcp)", () => {
+    expect(() => memberMcpConfigPayload(["nope"], undefined, registry)).toThrow(/not declared in mcp_registry/);
   });
 });
