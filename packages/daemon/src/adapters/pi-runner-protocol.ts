@@ -18,7 +18,20 @@
 
 import nodePath from "node:path";
 import { shellQuote } from "./shell-quote.js";
-import { claudeMcpArgs, mcpConfigPayload } from "../domain/claude-mcp.js";
+import fs from "node:fs";
+import { mcpConfigPayload } from "../domain/claude-mcp.js";
+
+/** Write the seat's resolved MCP selection to Pi's seat-home config (`<PI_CODING_AGENT_DIR>/mcp.json`)
+ *  instead of passing `--strict-mcp-config --mcp-config`, which the seat's Pi binary rejects
+ *  ("Unknown options"). Pi loads its per-seat MCP servers from this file. `undefined`/null =
+ *  inherit the global set (leave no file); `"none"` = an empty `mcpServers` map (opt out). */
+export function writeSeatMcpConfig(agentDir: string, mcpConfig: string | null | undefined): void {
+  const target = nodePath.join(agentDir, "mcp.json");
+  const payload = mcpConfigPayload(mcpConfig);
+  if (payload == null) { fs.rmSync(target, { force: true }); return; }
+  fs.mkdirSync(agentDir, { recursive: true });
+  fs.writeFileSync(target, payload, { mode: 0o600 });
+}
 /** Run-local managed channel input, shared wire only; native execution remains in each runner. */
 export interface PiManagedRequest {
   version: 1; runId: string; requestId: string; sequence: number; kind: "input" | "wake" | "cancel";
@@ -415,7 +428,8 @@ export function buildPiChildArgs(opts: {
     args.push("--fork", opts.forkRef);
   }
   if (opts.runtime !== "omp") {
-    args.push(...claudeMcpArgs(opts.mcpConfig));
+    // MCP selection reaches Pi via writeSeatMcpConfig (seat-home mcp.json), not argv flags —
+    // the seat's Pi binary rejects --strict-mcp-config / --mcp-config. No flags here.
   }
   return args;
 }

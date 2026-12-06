@@ -1,9 +1,13 @@
-// Fix 2 (mcp-resolve seam): the seat's resolved MCP selection reaches the pi argv as
-// `--strict-mcp-config --mcp-config <resolved>` exactly like the claude-code path —
-// assert the argv, do not shell out. Inherit (no declarative selection) keeps pi's
-// provider-default MCP loading (no flags); `claude_mcp: "none"` is the empty strict payload.
+// Fix 2 (mcp-resolve seam): the seat's resolved MCP selection reaches Pi via its SEAT-HOME CONFIG
+// (`<PI_CODING_AGENT_DIR>/mcp.json`), not argv flags. The seat's Pi binary rejects
+// `--strict-mcp-config --mcp-config` ("Unknown options") — pi 1.8.0 accepts those but the seat's
+// binary does not, so the flags cannot be relied on. Assert the config file, do not shell out.
+// Inherit (no declarative selection) leaves no file; `claude_mcp: "none"` is an empty mcpServers map.
 import { describe, it, expect } from "vitest";
-import { buildPiRunnerCommand, buildPiChildArgs } from "../src/adapters/pi-runner-protocol.js";
+import fs from "node:fs";
+import os from "node:os";
+import nodePath from "node:path";
+import { buildPiRunnerCommand, buildPiChildArgs, writeSeatMcpConfig } from "../src/adapters/pi-runner-protocol.js";
 import { parseRunnerArgs } from "../src/adapters/pi-runner.js";
 import { EMPTY_CLAUDE_MCP_CONFIG } from "../src/domain/claude-mcp.js";
 
@@ -15,37 +19,47 @@ const RUNNER_BASE = {
 const CHILD_BASE = { sessionsDir: "/state/sessions", sessionName: "dev.impl@test", trust: "no-approve" as const };
 const PARSE_BASE = ["--session-name", "dev.impl@test", "--state-root", "/state", "--cwd", "/w", "--launch-id", "attempt-1", "--no-approve"];
 
-describe("pi argv carries the seat's resolved MCP selection", () => {
-  it("runner argv gets --mcp-config <resolved> and the child argv gets --strict-mcp-config --mcp-config <resolved>", () => {
-    const cmd = buildPiRunnerCommand({ ...RUNNER_BASE, mcpConfig: PAYLOAD });
-    expect(cmd).toContain(`--mcp-config '${PAYLOAD}'`);
-    const child = buildPiChildArgs({ ...CHILD_BASE, mcpConfig: PAYLOAD });
-    const at = child.indexOf("--strict-mcp-config");
-    expect(at).toBeGreaterThanOrEqual(0);
-    expect(child.slice(at)).toEqual(["--strict-mcp-config", "--mcp-config", PAYLOAD]);
-  });
+function tmpAgentDir(): string { return fs.mkdtempSync(nodePath.join(os.tmpdir(), "pi-mcp-")); }
 
-  it("no declarative selection keeps the inherit path: no MCP flags anywhere", () => {
-    expect(buildPiRunnerCommand({ ...RUNNER_BASE })).not.toContain("--mcp-config");
-    const child = buildPiChildArgs({ ...CHILD_BASE });
+describe("pi per-seat MCP selection reaches the seat-home config file", () => {
+  it("child argv carries NO MCP flags (the seat's Pi rejects --strict-mcp-config / --mcp-config)", () => {
+    const child = buildPiChildArgs({ ...CHILD_BASE, mcpConfig: PAYLOAD });
     expect(child).not.toContain("--mcp-config");
     expect(child).not.toContain("--strict-mcp-config");
+    expect(buildPiChildArgs({ ...CHILD_BASE })).not.toContain("--mcp-config");
   });
 
-  it("claude_mcp: none (the per-seat opt-out) reaches pi as the empty strict payload", () => {
-    expect(buildPiRunnerCommand({ ...RUNNER_BASE, mcpConfig: "none" })).toContain(`--mcp-config '${EMPTY_CLAUDE_MCP_CONFIG}'`);
+  it("writeSeatMcpConfig writes the resolved payload to <agentDir>/mcp.json", () => {
+    const dir = tmpAgentDir();
+    writeSeatMcpConfig(dir, PAYLOAD);
+    expect(fs.readFileSync(nodePath.join(dir, "mcp.json"), "utf8")).toBe(PAYLOAD);
   });
 
-  it("parseRunnerArgs forwards --mcp-config into the child argv, and nothing without it", () => {
-    const parsed = parseRunnerArgs([...PARSE_BASE, "--mcp-config", PAYLOAD]);
-    expect(parsed.mcpConfig).toBe(PAYLOAD);
-    const child = buildPiChildArgs({ ...CHILD_BASE, mcpConfig: parsed.mcpConfig });
-    expect(child.slice(child.indexOf("--strict-mcp-config"))).toEqual(["--strict-mcp-config", "--mcp-config", PAYLOAD]);
+  it("inherit (no selection) leaves no mcp.json (Pi falls back to its normal MCP loading)", () => {
+    const dir = tmpAgentDir();
+    writeSeatMcpConfig(dir, PAYLOAD);
+    writeSeatMcpConfig(dir, undefined);
+    expect(fs.existsSync(nodePath.join(dir, "mcp.json"))).toBe(false);
+  });
+
+  it("claude_mcp: none (per-seat opt-out) writes the empty mcpServers map", () => {
+    const dir = tmpAgentDir();
+    writeSeatMcpConfig(dir, "none");
+    expect(fs.readFileSync(nodePath.join(dir, "mcp.json"), "utf8")).toBe(EMPTY_CLAUDE_MCP_CONFIG);
+  });
+
+  it("runner argv still carries --mcp-config <resolved> so the runner threads it to the seat config", () => {
+    const cmd = buildPiRunnerCommand({ ...RUNNER_BASE, mcpConfig: PAYLOAD });
+    expect(cmd).toContain(`--mcp-config '${PAYLOAD}'`);
+    expect(buildPiRunnerCommand({ ...RUNNER_BASE })).not.toContain("--mcp-config");
+  });
+
+  it("parseRunnerArgs forwards --mcp-config, and nothing without it", () => {
+    expect(parseRunnerArgs([...PARSE_BASE, "--mcp-config", PAYLOAD]).mcpConfig).toBe(PAYLOAD);
     expect(parseRunnerArgs(PARSE_BASE).mcpConfig).toBeUndefined();
   });
 
-  it("OMP stays untouched: no MCP flags on the runner or the child argv", () => {
-    expect(buildPiRunnerCommand({ ...RUNNER_BASE, runtime: "omp", mcpConfig: PAYLOAD })).not.toContain("--mcp-config");
+  it("OMP stays untouched: no MCP flags and no config write", () => {
     const child = buildPiChildArgs({ ...CHILD_BASE, runtime: "omp", mcpConfig: PAYLOAD });
     expect(child).not.toContain("--mcp-config");
     expect(child).not.toContain("--strict-mcp-config");

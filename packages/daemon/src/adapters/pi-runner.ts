@@ -38,7 +38,7 @@ import { alignPiSessionCwd, piSessionCwdNotice } from "./pi-session-cwd.js";
 import { OpenRouterChargeLookup, openRouterGenerationFetcher, type ChargeProvenance } from "./pi-openrouter-charge.js";
 import { OMP_MAX_FRAME_BYTES, OmpFrameDecoder, ompProtocolV2Limit } from "./omp-rpc-frame.js";
 import {
-  piSeatPaths, buildPiChildArgs, buildPiChildEnv, buildPendingRunnerState, parsePiRunnerState,
+  piSeatPaths, buildPiChildArgs, buildPiChildEnv, buildPendingRunnerState, parsePiRunnerState, writeSeatMcpConfig,
   PI_RUNNER_READY_MARKER, PI_RUNNER_EXIT_MARKER, PI_RUNNER_ERROR_MARKER, PI_PROVIDER_ENV_VARS,
   type PiRunnerState, type RunnerRuntime,
 } from "./pi-runner-protocol.js";
@@ -3129,6 +3129,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     // Only selected accounts load the Node compatibility shim; unrelated launches are unchanged.
     childEnv.NODE_OPTIONS = `--require=${JSON.stringify(nodePath.resolve(import.meta.dirname, "../../assets/pi-account-lock.cjs"))}`;
   }
+  // Pi's per-seat MCP selection rides the seat-home config file (mcp.json), not argv flags —
+  // the seat's Pi binary rejects --strict-mcp-config / --mcp-config ("Unknown options").
+  writeSeatMcpConfig(paths.agentDir, args.mcpConfig);
   const childArgs = buildPiChildArgs({
     sessionsDir: paths.sessionsDir,
     sessionName: args.sessionName,
