@@ -35,6 +35,21 @@ function sameProcessLimits(a: { tasksMax?: number; memoryMax?: number } | null |
   return (a?.tasksMax ?? null) === (b?.tasksMax ?? null) && (a?.memoryMax ?? null) === (b?.memoryMax ?? null);
 }
 
+/** Reconcile-on-import seam: an existing seat may only be reconciled on its MCP
+ *  selection. Structural identity (runtime, agent ref, profile, role) must match
+ *  the spec member, or the import still conflicts — returns the first differing
+ *  field name, or null when the seat is the same seat. */
+function memberStructuralDrift(
+  node: { runtime: string | null; agentRef: string | null; profile: string | null; role: string | null },
+  member: { runtime?: string; agentRef?: string; profile?: string; role?: string },
+): string | null {
+  if ((member.runtime ?? null) !== (node.runtime ?? null)) return "runtime";
+  if ((member.agentRef ?? null) !== (node.agentRef ?? null)) return "agent_ref";
+  if ((member.profile ?? "default") !== (node.profile ?? "default")) return "profile";
+  if ((member.role ?? null) !== (node.role ?? null)) return "role";
+  return null;
+}
+
 interface RigInstantiatorDeps {
   db: Database.Database;
   rigRepo: RigRepository;
@@ -435,7 +450,9 @@ export interface MaterializeResult {
   rigId: string;
   specName: string;
   specVersion: string;
-  nodes: Array<{ logicalId: string; status: "materialized" }>;
+  /** "reconciled" = an existing seat of a --target-rig import whose MCP selection
+   *  was refreshed from the spec (part-3 reconcile-on-import seam). */
+  nodes: Array<{ logicalId: string; status: "materialized" | "reconciled" }>;
   warnings?: string[];
 }
 
@@ -706,7 +723,13 @@ export class PodRigInstantiator {
     },
   ): Promise<MaterializeOutcome> {
     const persistedEvents: Array<ReturnType<EventBus["persistWithinTransaction"]>> = [];
-    const nodeResults: Array<{ logicalId: string; status: "materialized" }> = [];
+    const nodeResults: Array<{ logicalId: string; status: "materialized" | "reconciled" }> = [];
+
+    // Part-3 reconcile-on-import seam: `rig import --materialize-only --target-rig`
+    // of a FULL spec reuses the target rig's existing pods and refreshes existing
+    // seats' MCP selection from the spec. S9 member growth (existingPodNamespace)
+    // and the CREATE branch keep their exact conflict semantics.
+    const reconcileOnImport = Boolean(opts?.targetRigId && !opts?.existingPodNamespace);
 
     // S5b running-name guard (OPR.0.5.4.11) — CREATE branch only: an expansion
     // (targetRigId) adds to an existing rig and never mints a name, so the
@@ -771,24 +794,36 @@ export class PodRigInstantiator {
         );
 
         for (const pod of rigSpec.pods) {
-          if (existingPodIds.has(pod.id) && opts?.existingPodNamespace !== pod.id) {
+          if (existingPodIds.has(pod.id) && opts?.existingPodNamespace !== pod.id && !reconcileOnImport) {
             throw { code: "materialize_conflict", message: `Pod id '${pod.id}' already exists in rig '${currentRig.rig.name}'` };
           }
           for (const member of pod.members) {
             const qualifiedId = `${pod.id}.${member.id}`;
-            if (logicalIdToNodeId.has(qualifiedId)) {
-              throw { code: "materialize_conflict", message: `Logical ID '${qualifiedId}' already exists in rig '${currentRig.rig.name}'`,
-                ...(opts?.recordCreated ? { existingNodeId: logicalIdToNodeId.get(qualifiedId) } : {}) };
+            const existingNodeId = logicalIdToNodeId.get(qualifiedId);
+            if (existingNodeId) {
+              if (!reconcileOnImport) {
+                throw { code: "materialize_conflict", message: `Logical ID '${qualifiedId}' already exists in rig '${currentRig.rig.name}'`,
+                  ...(opts?.recordCreated ? { existingNodeId } : {}) };
+              }
+              // The seat keeps everything but its MCP selection; structural identity
+              // drift still conflicts (a reconcile never retargets a live seat).
+              const node = currentRig.nodes.find((n) => n.id === existingNodeId)!;
+              const drift = memberStructuralDrift(node, member);
+              if (drift) {
+                throw { code: "materialize_conflict", message: `Logical ID '${qualifiedId}' exists in rig '${currentRig.rig.name}' with a different ${drift}`,
+                  ...(opts?.recordCreated ? { existingNodeId } : {}) };
+              }
             }
           }
         }
 
         const podIdMap: Record<string, string> = {};
         for (const pod of rigSpec.pods) {
-          const existingPod = opts?.existingPodNamespace === pod.id
+          const reuseExistingPod = opts?.existingPodNamespace === pod.id || (reconcileOnImport && existingPodIds.has(pod.id));
+          const existingPod = reuseExistingPod
             ? this.deps.podRepo.getPodByNamespace(materializedRigId, pod.id)
             : null;
-          if (opts?.existingPodNamespace === pod.id && !existingPod) {
+          if (reuseExistingPod && !existingPod) {
             throw { code: "materialize_conflict", message: `Existing pod '${pod.id}' not found in rig '${currentRig.rig.name}'` };
           }
           const podRecord = existingPod ?? this.deps.podRepo.createPod(
@@ -813,6 +848,18 @@ export class PodRigInstantiator {
 
           for (const member of pod.members) {
             const qualifiedId = `${pod.id}.${member.id}`;
+            const reconcileNodeId = reconcileOnImport ? logicalIdToNodeId.get(qualifiedId) : undefined;
+            if (reconcileNodeId) {
+              // Reconcile-on-import: refresh the derived MCP selection exactly like
+              // the post-launch authored-selection write — the pairing order matters
+              // (the claude_mcp write invalidates the cached payload).
+              if (member.runtime === "claude-code" || member.runtime === "pi") {
+                this.deps.rigRepo.setNodeClaudeMcp(reconcileNodeId, member.claudeMcp ?? null);
+                this.deps.rigRepo.setNodeMcpConfig(reconcileNodeId, memberMcpConfigPayload(member.mcpServers, member.claudeMcp, rigSpec.mcpRegistry));
+              }
+              nodeResults.push({ logicalId: qualifiedId, status: "reconciled" });
+              continue;
+            }
             const { node, event } = this.createMemberNode({
               rigId: materializedRigId,
               qualifiedId,
