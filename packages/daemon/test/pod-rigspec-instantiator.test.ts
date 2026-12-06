@@ -3066,6 +3066,71 @@ profiles:
       }
     });
 
+    it("a first-start retry with a changed mcp_servers is refused, and the same selection is not", async () => {
+      const { db, rigRepo, sessionRegistry, inst, adapter, tmux } = setup({
+        [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
+        [`${RIG_ROOT}/agents/worker/agent.yaml`]: agentYaml("worker"),
+      });
+      try {
+        const registry = { playwright: { command: "npx", args: ["@playwright/mcp@latest"] },
+          "chrome-devtools": { command: "npx", args: ["chrome-devtools-mcp@latest"] }, ga4: { command: "npx", args: ["ga4-mcp@latest"] } };
+        const start = await inst.instantiate(RigSpecCodec.serialize(makeRigSpec({ mcpRegistry: registry })), RIG_ROOT);
+        expect(start.ok, JSON.stringify(start)).toBe(true);
+        if (!start.ok) return;
+        const rigId = start.result.rigId;
+        vi.spyOn(adapter, "project").mockResolvedValueOnce({ projected: [], skipped: [],
+          failed: [{ effectiveId: "fixture", error: "EACCES: projection ancestor" }] });
+        const memberRaw = { id: "worker", agent_ref: "local:agents/worker", profile: "default", runtime: "claude-code", cwd: ".",
+          mcp_servers: ["playwright", "chrome-devtools"] };
+        expect(await inst.addMemberToPod(rigId, "dev", memberRaw, RIG_ROOT)).toMatchObject({ ok: true, result: { node: { status: "failed" } } });
+        const worker = rigRepo.getRig(rigId)!.nodes.find((n) => n.logicalId === "dev.worker")!;
+        expect(JSON.parse((db.prepare("SELECT mcp_config FROM nodes WHERE id = ?").get(worker.id) as { mcp_config: string | null }).mcp_config!)
+          .mcpServers.playwright).toEqual({ command: "npx", args: ["@playwright/mcp@latest"] });
+        const session = sessionRegistry.getSessionsForRig(rigId).find((s) => s.nodeId === worker.id)!;
+        sessionRegistry.updateStatus(session.id, "exited");
+        sessionRegistry.clearBinding(worker.id);
+        tmux.probeSession = vi.fn(async () => ({ state: "absent" as const }));
+
+        for (const mcpServers of [["playwright"], ["playwright", "ga4"], undefined]) {
+          expect(await inst.retryFirstStart(rigId, worker.id, { ...memberRaw, mcp_servers: mcpServers }, RIG_ROOT)).toMatchObject({
+            ok: false, code: "first_start_retry_refused", message: "Member source disagrees with the retained seat identity or policy." });
+        }
+        const retried = await inst.retryFirstStart(rigId, worker.id, memberRaw, RIG_ROOT);
+        expect(retried, JSON.stringify(retried)).toMatchObject({ ok: true, status: "launched" });
+        const kept = JSON.parse((db.prepare("SELECT mcp_config FROM nodes WHERE id = ?").get(worker.id) as { mcp_config: string | null }).mcp_config!);
+        expect(Object.keys(kept.mcpServers).sort()).toEqual(["chrome-devtools", "hindsight", "playwright"]);
+      } finally {
+        db.close();
+      }
+    });
+
+    it("a materialized seat persists its resolved mcp selection to nodes.mcp_config, kept by its first launch", async () => {
+      const { db, rigRepo, inst, tmux } = setup();
+      try {
+        tmux.startServer = vi.fn(async () => {});
+        tmux.probeSession = vi.fn(async () => ({ state: "absent" as const }));
+        const registry = { playwright: { command: "npx", args: ["@playwright/mcp@latest"] } };
+        const spec = makeRigSpec({ mcpRegistry: registry, pods: [{ id: "dev", label: "Dev",
+          members: [{ id: "impl", agentRef: "local:agents/impl", profile: "default", runtime: "claude-code" as const, cwd: ".",
+            mcpServers: ["playwright"] }], edges: [] }] });
+        const stored = (nodeId: string) =>
+          (db.prepare("SELECT mcp_config FROM nodes WHERE id = ?").get(nodeId) as { mcp_config: string | null }).mcp_config;
+
+        const mat = await inst.materialize(RigSpecCodec.serialize(spec), RIG_ROOT);
+        expect(mat.ok, JSON.stringify(mat)).toBe(true);
+        if (!mat.ok) return;
+        const nodeId = rigRepo.getRig(mat.result.rigId)!.nodes[0]!.id;
+        const parsed = JSON.parse(stored(nodeId)!);
+        expect(Object.keys(parsed.mcpServers).sort()).toEqual(["hindsight", "playwright"]);
+        expect(parsed.mcpServers.playwright).toEqual({ command: "npx", args: ["@playwright/mcp@latest"] });
+        await inst.launchFirstMaterializedNode(mat.result.rigId, nodeId);
+        const kept = JSON.parse(stored(nodeId)!);
+        expect(Object.keys(kept.mcpServers).sort()).toEqual(["hindsight", "playwright"]);
+      } finally {
+        db.close();
+      }
+    });
+
     it("a stored value that can't be read is kept as stored by the first materialized launch and a persisted fresh launch", async () => {
       const { db, rigRepo, sessionRegistry, inst, tmux } = setup({
         [`${RIG_ROOT}/agents/impl/agent.yaml`]: agentYaml("impl"),
@@ -4083,7 +4148,7 @@ profiles:
       return { ...f, node, rigId: start.result.rigId };
     }
 
-    it("a pi member's declarative mcp_servers resolve to nodes.mcp_config and reach the pi argv", async () => {
+    it("a pi member's declarative mcp_servers resolve to nodes.mcp_config and never reach the pi argv", async () => {
       const f = await instantiatePiMember({ id: "impl", mcpServers: ["ga4"] });
       const payload = readSeatClaudeMcp(f.db, f.node.id);
       expect(payload).toBeDefined();
@@ -4093,7 +4158,8 @@ profiles:
       const cmd = buildPiRunnerCommand({ runnerEntryPath: "/runner.js", sessionName: "s", stateRoot: "/state", cwd: "/w", launchId: "a", trust: "no-approve", mcpConfig: payload! });
       expect(cmd).toContain(`--mcp-config '${payload}'`);
       const child = buildPiChildArgs({ sessionsDir: "/state/sessions", sessionName: "s", trust: "no-approve", mcpConfig: payload! });
-      expect(child.slice(child.indexOf("--strict-mcp-config"))).toEqual(["--strict-mcp-config", "--mcp-config", payload]);
+      expect(child).not.toContain("--strict-mcp-config");
+      expect(child).not.toContain("--mcp-config");
     });
 
     it("a pi member without a declarative selection keeps inherit (mcp_config NULL, no argv flags)", async () => {

@@ -51,6 +51,8 @@ export interface Node {
   advisor?: string | null;
   /** Claude MCP loading for this seat; null/absent preserves the provider default. */
   claudeMcp?: import("./claude-mcp.js").ClaudeMcp | null;
+  /** Part-3: the seat's resolved MCP payload (spec `mcp_servers` x `mcp_registry`); null = explicit empty selection. */
+  mcpConfig?: string | null;
   /** Optional argv prefix wrapping local built-in Pi, Codex and Claude Code launches; null/absent = none. */
   launchWrapper?: string[] | null;
   /** The seat's own process limits (spec `process_limits`, #3253): applied to its new launches; null/absent = none. */
