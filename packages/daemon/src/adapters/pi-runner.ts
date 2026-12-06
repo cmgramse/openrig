@@ -2715,6 +2715,8 @@ interface RunnerArgs {
   openRouterCharge?: boolean;
   /** Pi only: resolved launch_wrapper argv (wrapper[0] must be an absolute path). */
   launchWrapper?: string[];
+  /** Pi only: the seat's resolved MCP payload (or the `none` shorthand), forwarded to the `pi` child. */
+  mcpConfig?: string;
 }
 
 export function parseRunnerArgs(argv: string[]): RunnerArgs {
@@ -2746,6 +2748,7 @@ export function parseRunnerArgs(argv: string[]): RunnerArgs {
       case "--thinking": args.thinking = next(); break;
       case "--session": args.sessionFile = next(); break;
       case "--fork": args.forkRef = next(); break;
+      case "--mcp-config": args.mcpConfig = next(); break;
       case "--usage-facts": args.usageFacts = true; break;
       case "--openrouter-charge": args.openRouterCharge = true; break;
       case "--launch-wrapper-arg": {
@@ -3135,6 +3138,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     sessionFile: args.sessionFile,
     forkRef: args.forkRef,
     runtime,
+    mcpConfig: args.mcpConfig,
   });
 
   if (runtime === "pi") {

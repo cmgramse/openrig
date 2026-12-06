@@ -393,6 +393,9 @@ export class PiRuntimeAdapter implements RuntimeAdapter {
         stateRoot: location.stateRoot,
         cwd: binding.cwd,
         model: binding.model,
+        // The seat's resolved MCP payload (mirrors claude-code's `claudeMcpArgs(binding.claudeMcp)`);
+        // forwarded to the `pi` child as --strict-mcp-config --mcp-config <resolved>.
+        mcpConfig: binding.claudeMcp,
         // The seat's resolved effort, sent as Pi's --thinking; OMP unchanged.
         thinking: this.runtime === "omp" ? undefined : binding.effort,
         // OPR.0.4.8.2: Pi RESOURCE TRUST (not a permission policy). YOLO forces `approve` on every

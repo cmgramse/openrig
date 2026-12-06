@@ -384,7 +384,7 @@ export class StartupOrchestrator {
     }
     try {
       input = { ...input, binding: new NativePermissionStore(this.db).apply(input.binding, input.adapter.runtime) };
-      if (input.adapter.runtime === "claude-code") {
+      if (input.adapter.runtime === "claude-code" || input.adapter.runtime === "pi") {
         input = { ...input, binding: { ...input.binding, claudeMcp: readSeatClaudeMcp(this.db, input.nodeId) } };
       }
       if (isLaunchWrapperRuntime(input.adapter.runtime)) {
