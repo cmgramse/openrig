@@ -1018,14 +1018,19 @@ export class RigRepository {
       .run(ref ? JSON.stringify({ label: ref.label, tokenFile: ref.tokenFile, ...(ref.kind ? { kind: ref.kind } : {}) }) : null, nodeId).changes > 0;
   }
 
-  /** Persist the resolved Advisor; null removes a previous spec's selection. */
+  /** Persist the resolved Advisor; null removes a previous spec's selection. Every write here also clears
+   *  the derived `mcp_config` cache (it is resolved from mcp_servers x mcp_registry x claude_mcp): a changed
+   *  choice must never be shadowed by a stale payload. Paired writers (addNode, the post-launch
+   *  authored-selection write) call setNodeMcpConfig right after and restore the resolved payload. */
   setNodeClaudeMcp(nodeId: string, value: ClaudeMcp | null): boolean {
     if (value !== null) validateClaudeMcp(value);
     if (!this.hasNodeColumn("claude_mcp")) {
       if (value !== null) throw new Error("Cannot persist claude_mcp: database migration is required");
       return false;
     }
-    return this.db.prepare("UPDATE nodes SET claude_mcp = ? WHERE id = ?").run(value, nodeId).changes > 0;
+    const changed = this.db.prepare("UPDATE nodes SET claude_mcp = ? WHERE id = ?").run(value, nodeId).changes > 0;
+    if (this.hasNodeColumn("mcp_config")) this.db.prepare("UPDATE nodes SET mcp_config = NULL WHERE id = ?").run(nodeId);
+    return changed;
   }
 
   /** Persist the resolved per-seat MCP payload (the `--mcp-config` JSON); null clears to inherit the global set. */
