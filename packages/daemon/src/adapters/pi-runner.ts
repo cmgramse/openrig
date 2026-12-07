@@ -3132,6 +3132,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
   // Pi's per-seat MCP selection rides the seat-home config file (mcp.json), not argv flags —
   // the seat's Pi binary rejects --strict-mcp-config / --mcp-config ("Unknown options").
   writeSeatMcpConfig(paths.agentDir, args.mcpConfig);
+  // A seat sees exactly its declared skills: the projected dir is the only skill source
+  // (owner rule w12s.30). A seat with no projection still gets --no-skills (no globals).
+  const skillsDir = nodePath.join(paths.agentDir, "skills");
   const childArgs = buildPiChildArgs({
     sessionsDir: paths.sessionsDir,
     sessionName: args.sessionName,
@@ -3142,6 +3145,7 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     forkRef: args.forkRef,
     runtime,
     mcpConfig: args.mcpConfig,
+    skillsDir: fs.existsSync(skillsDir) ? skillsDir : undefined,
   });
 
   if (runtime === "pi") {

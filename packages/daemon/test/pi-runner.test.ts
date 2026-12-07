@@ -1221,6 +1221,22 @@ describe("--thinking in the runner command and the pi child argv", () => {
     expect(buildPiChildArgs({ ...childBase, runtime: "omp" })).not.toContain("--thinking");
   });
 
+  it("child argv: a seat sees exactly its declared skills, no globals (w12s.30)", () => {
+    for (const runtime of ["pi", "omp"]) {
+      const args = buildPiChildArgs({ ...childBase, runtime, skillsDir: "/sd/agent/skills" });
+      expect(args).toContain("--no-skills");
+      expect(args.slice(args.indexOf("--skill"), args.indexOf("--skill") + 2)).toEqual(["--skill", "/sd/agent/skills"]);
+    }
+    const def = buildPiChildArgs({ ...childBase, skillsDir: "/sd/agent/skills" });
+    expect(def).toContain("--no-skills");
+    expect(def).toContain("--skill");
+    for (const runtime of [undefined, "pi", "omp"]) {
+      const args = buildPiChildArgs({ ...childBase, runtime });
+      expect(args).toContain("--no-skills");
+      expect(args).not.toContain("--skill");
+    }
+  });
+
   it.each(["pi", "omp"] as const)("round-trips the %s runner command's --thinking into the child argv", runtime => {
     const cmd = buildPiRunnerCommand({ ...cmdBase, runtime, thinking: "medium" });
     const parsed = parseRunnerArgs(cmd.split(" ").slice(2).map((w) => w.replace(/^'|'$/g, "")));

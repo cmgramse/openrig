@@ -91,7 +91,7 @@ describe("OMP runner command and child isolation", () => {
       expect(cmd).not.toMatch(/--no-approve|--approve|--name|--resume/);
       const parsed = parseRunnerArgs(cmd.match(/(?:'[^']*'|[^\s]+)/g)!.slice(2).map((arg) => arg.replace(/^'|'$/g, "")));
       const child = buildPiChildArgs({ ...parsed, sessionName, sessionsDir: "/openrig/state/omp/omp-worker@rig/sessions", runtime: "omp" });
-      expect(child).toEqual(["--mode", "rpc", "--session-dir", "/openrig/state/omp/omp-worker@rig/sessions", "--approval-mode", mode, "--model", "anthropic/claude-sonnet", "--session", sessionFile]);
+      expect(child).toEqual(["--mode", "rpc", "--session-dir", "/openrig/state/omp/omp-worker@rig/sessions", "--approval-mode", mode, "--no-skills", "--model", "anthropic/claude-sonnet", "--session", sessionFile]);
       expect(buildPiChildArgs({ ...parsed, sessionsDir: "/sessions", runtime: "omp", sessionFile: undefined, forkRef: sessionFile })).toContain("--fork");
     }
     expect(() => parseRunnerArgs(["--runtime", "omp", "--session-name", sessionName, "--state-root", "/state", "--cwd", "/work", "--launch-id", "x", "--approve"])).toThrow(/requires --approval-mode/);

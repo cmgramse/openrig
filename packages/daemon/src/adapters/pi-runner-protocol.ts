@@ -409,6 +409,10 @@ export function buildPiChildArgs(opts: {
   sessionFile?: string;
   forkRef?: string;
   runtime?: RunnerRuntime | string;
+  /** The seat's projected skill directory (`<PI_CODING_AGENT_DIR>/skills`). When given it is
+   *  the ONLY skill set the child sees: `--no-skills` drops discovered and configured globals,
+   *  `--skill <dir>` loads the declared set explicitly (owner rule w12s.30). */
+  skillsDir?: string;
   /** Pi only: the seat's resolved MCP payload (or the `none` shorthand), forwarded to the `pi` child
    *  as `--strict-mcp-config --mcp-config <resolved>` exactly like the claude-code path. */
   mcpConfig?: string;
@@ -419,7 +423,14 @@ export function buildPiChildArgs(opts: {
     ...(opts.runtime === "omp"
       ? ["--approval-mode", opts.trust === "approve" ? "yolo" : "always-ask"]
       : ["--name", opts.sessionName, `--${opts.trust}`]),
+    // Owner rule (w12s.30): a seat sees exactly its declared skills, no globals.
+    // `--no-skills` disables pi's discovered and configured skills; the projected
+    // set still loads through the explicit path below (pi 1.8.0 cli.md).
+    "--no-skills",
   ];
+  if (opts.skillsDir) {
+    args.push("--skill", opts.skillsDir);
+  }
   if (opts.model?.trim()) {
     args.push("--model", opts.model.trim());
   }
